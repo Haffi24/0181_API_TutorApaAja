@@ -1,0 +1,30 @@
+require('dotenv').config();
+const express = require('express');
+const cors = require('cors');
+const { uploadRoot } = require('./middlewares/uploadMiddleware');
+const { notFoundHandler, errorHandler } = require('./middlewares/errorHandler');
+const authRoutes = require('./routes/authRoutes');
+
+const app = express();
+
+app.use(cors());
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+app.use('/uploads', express.static(uploadRoot));
+
+app.get('/', (req, res) => {
+  res.json({
+    success: true,
+    message: 'API TutorApaAja berjalan'
+  });
+});
+
+app.use('/auth', authRoutes);
+
+app.use(notFoundHandler);
+app.use(errorHandler);
+
+const PORT = Number(process.env.PORT) || 3000;
+app.listen(PORT, () => {
+  console.log(`Server TutorApaAja berjalan di port ${PORT}`);
+});
