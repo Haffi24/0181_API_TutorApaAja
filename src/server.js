@@ -5,6 +5,7 @@ const { uploadRoot } = require('./middlewares/uploadMiddleware');
 const { notFoundHandler, errorHandler } = require('./middlewares/errorHandler');
 const authRoutes = require('./routes/authRoutes');
 const userRoutes = require('./routes/userRoutes');
+const categoryRoutes = require('./routes/categoryRoutes');
 
 const app = express();
 
@@ -22,6 +23,7 @@ app.get('/', (req, res) => {
 
 app.use('/auth', authRoutes);
 app.use('/users', userRoutes);
+app.use('/categories', categoryRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
