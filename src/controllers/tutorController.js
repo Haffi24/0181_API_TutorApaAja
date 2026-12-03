@@ -54,6 +54,203 @@ async function fetchTutorDocuments(idTutor) {
   return rows;
 }
 
+async function getPublicTutors(req, res, next) {
+  const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+  const hasCategoryFilter = req.query.id_category !== undefined && String(req.query.id_category).trim() !== '';
+  const idCategory = hasCategoryFilter ? parsePositiveInt(req.query.id_category) : null;
+
+  if (hasCategoryFilter && !idCategory) {
+    return res.status(400).json({
+      success: false,
+      message: 'Filter kategori tidak valid'
+    });
+  }
+
+  const parsedPage = parsePositiveInt(req.query.page);
+  const parsedLimit = parsePositiveInt(req.query.limit);
+  const page = parsedPage || 1;
+  const limit = Math.min(parsedLimit || 20, 20);
+  const offset = (page - 1) * limit;
+
+  const conditions = [
+    "tp.status_verifikasi = 'terverifikasi'",
+    'u.is_active = 1'
+  ];
+  const params = [];
+
+  if (idCategory) {
+    conditions.push('tp.id_category = ?');
+    params.push(idCategory);
+  }
+
+  if (search) {
+    conditions.push('(u.nama LIKE ? OR tp.deskripsi_keahlian LIKE ? OR sc.nama_kategori LIKE ?)');
+    const likeSearch = `%${search}%`;
+    params.push(likeSearch, likeSearch, likeSearch);
+  }
+
+  const whereClause = `WHERE ${conditions.join(' AND ')}`;
+
+  try {
+    const [countRows] = await pool.execute(
+      `SELECT COUNT(*) AS total
+       FROM tutor_profiles tp
+       INNER JOIN users u ON u.id_user = tp.id_user
+       LEFT JOIN skill_categories sc ON sc.id_category = tp.id_category
+       ${whereClause}`,
+      params
+    );
+
+    const totalData = Number(countRows[0].total);
+    const totalPages = Math.ceil(totalData / limit) || 1;
+
+    const [rows] = await pool.query(
+      `SELECT
+         tp.id_tutor,
+         u.nama,
+         u.foto_profil,
+         tp.id_category,
+         sc.nama_kategori,
+         tp.deskripsi_keahlian,
+         tp.tarif_per_sesi,
+         tp.status_verifikasi,
+         COALESCE(rv.rata_rata_rating, 0) AS rata_rata_rating,
+         COALESCE(rv.jumlah_ulasan, 0) AS jumlah_ulasan
+       FROM tutor_profiles tp
+       INNER JOIN users u ON u.id_user = tp.id_user
+       LEFT JOIN skill_categories sc ON sc.id_category = tp.id_category
+       LEFT JOIN (
+         SELECT
+           id_tutor,
+           AVG(rating) AS rata_rata_rating,
+           COUNT(*) AS jumlah_ulasan
+         FROM reviews
+         GROUP BY id_tutor
+       ) rv ON rv.id_tutor = tp.id_tutor
+       ${whereClause}
+       ORDER BY rata_rata_rating DESC, jumlah_ulasan DESC, u.nama ASC
+       LIMIT ? OFFSET ?`,
+      [...params, limit, offset]
+    );
+
+    const formattedRows = rows.map((row) => ({
+      ...row,
+      rata_rata_rating: Number(row.jumlah_ulasan) > 0
+        ? Number(Number(row.rata_rata_rating).toFixed(1))
+        : 0,
+      jumlah_ulasan: Number(row.jumlah_ulasan)
+    }));
+
+    return res.status(200).json({
+      success: true,
+      message: 'Daftar tutor terverifikasi berhasil diambil',
+      data: formattedRows,
+      pagination: {
+        page,
+        limit,
+        total_data: totalData,
+        total_pages: totalPages
+      }
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function getPublicTutorById(req, res, next) {
+  const idTutor = parsePositiveInt(req.params.id);
+  if (!idTutor) {
+    return res.status(400).json({
+      success: false,
+      message: 'ID tutor tidak valid'
+    });
+  }
+
+  try {
+    const [rows] = await pool.execute(
+      `SELECT
+         tp.id_tutor,
+         u.nama,
+         u.foto_profil,
+         tp.id_category,
+         sc.nama_kategori,
+         tp.latar_belakang,
+         tp.deskripsi_keahlian,
+         tp.tarif_per_sesi,
+         tp.status_verifikasi,
+         COALESCE(rv.rata_rata_rating, 0) AS rata_rata_rating,
+         COALESCE(rv.jumlah_ulasan, 0) AS jumlah_ulasan
+       FROM tutor_profiles tp
+       INNER JOIN users u ON u.id_user = tp.id_user
+       LEFT JOIN skill_categories sc ON sc.id_category = tp.id_category
+       LEFT JOIN (
+         SELECT
+           id_tutor,
+           AVG(rating) AS rata_rata_rating,
+           COUNT(*) AS jumlah_ulasan
+         FROM reviews
+         GROUP BY id_tutor
+       ) rv ON rv.id_tutor = tp.id_tutor
+       WHERE tp.id_tutor = ?
+         AND tp.status_verifikasi = 'terverifikasi'
+         AND u.is_active = 1
+       LIMIT 1`,
+      [idTutor]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Tutor terverifikasi tidak ditemukan'
+      });
+    }
+
+    const tutor = rows[0];
+    const documents = await fetchTutorDocuments(idTutor);
+
+    const [schedules] = await pool.execute(
+      `SELECT id_schedule, id_tutor, tanggal, jam_mulai, jam_selesai, status_slot
+       FROM availability_schedules
+       WHERE id_tutor = ?
+         AND status_slot = 'tersedia'
+         AND (tanggal > CURDATE() OR (tanggal = CURDATE() AND jam_mulai >= CURTIME()))
+       ORDER BY tanggal ASC, jam_mulai ASC`,
+      [idTutor]
+    );
+
+    const [reviews] = await pool.execute(
+      `SELECT
+         r.id_review,
+         r.rating,
+         r.komentar,
+         u.nama AS nama_murid,
+         u.foto_profil AS foto_murid
+       FROM reviews r
+       INNER JOIN users u ON u.id_user = r.id_murid
+       WHERE r.id_tutor = ?
+       ORDER BY r.id_review DESC`,
+      [idTutor]
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: 'Detail tutor berhasil diambil',
+      data: {
+        ...tutor,
+        rata_rata_rating: Number(tutor.jumlah_ulasan) > 0
+          ? Number(Number(tutor.rata_rata_rating).toFixed(1))
+          : 0,
+        jumlah_ulasan: Number(tutor.jumlah_ulasan),
+        documents,
+        available_schedules: schedules,
+        reviews
+      }
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 async function getMyTutorProfile(req, res, next) {
   try {
     const profile = await fetchTutorProfileByUserId(req.user.id_user);
@@ -369,6 +566,8 @@ async function deleteMyDocument(req, res, next) {
 }
 
 module.exports = {
+  getPublicTutors,
+  getPublicTutorById,
   getMyTutorProfile,
   updateMyTutorProfile,
   resubmitVerification,
