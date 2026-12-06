@@ -44,8 +44,19 @@ function isSlotInPast(tanggal, jamMulai) {
   return false;
 }
 
-async function fetchTutorIdByUserId(idUser) {
-  const [rows] = await pool.execute(
+async function safeRollback(connection) {
+  if (!connection) {
+    return;
+  }
+  try {
+    await connection.rollback();
+  } catch (rollbackErr) {
+    console.error(rollbackErr);
+  }
+}
+
+async function fetchTutorIdByUserId(idUser, executor = pool) {
+  const [rows] = await executor.execute(
     'SELECT id_tutor FROM tutor_profiles WHERE id_user = ? LIMIT 1',
     [idUser]
   );
@@ -141,7 +152,7 @@ async function createBooking(req, res, next) {
     );
 
     if (slotRows.length === 0) {
-      await connection.rollback();
+      await safeRollback(connection);
       return res.status(404).json({
         success: false,
         message: 'Slot jadwal tidak ditemukan'
@@ -151,7 +162,7 @@ async function createBooking(req, res, next) {
     const slot = slotRows[0];
 
     if (expectedIdTutor && slot.id_tutor !== expectedIdTutor) {
-      await connection.rollback();
+      await safeRollback(connection);
       return res.status(400).json({
         success: false,
         message: 'Slot jadwal tidak sesuai dengan tutor yang dipilih'
@@ -159,7 +170,7 @@ async function createBooking(req, res, next) {
     }
 
     if (slot.id_user_tutor === req.user.id_user) {
-      await connection.rollback();
+      await safeRollback(connection);
       return res.status(400).json({
         success: false,
         message: 'Tidak dapat memesan jadwal milik sendiri'
@@ -167,7 +178,7 @@ async function createBooking(req, res, next) {
     }
 
     if (slot.status_verifikasi !== 'terverifikasi' || Number(slot.tutor_is_active) !== 1) {
-      await connection.rollback();
+      await safeRollback(connection);
       return res.status(400).json({
         success: false,
         message: 'Tutor belum terverifikasi atau akun sedang tidak aktif'
@@ -176,7 +187,7 @@ async function createBooking(req, res, next) {
 
     const biayaSesi = Number(slot.tarif_per_sesi);
     if (!Number.isSafeInteger(biayaSesi) || biayaSesi <= 0) {
-      await connection.rollback();
+      await safeRollback(connection);
       return res.status(400).json({
         success: false,
         message: 'Tarif sesi tutor belum diatur dengan valid'
@@ -184,7 +195,7 @@ async function createBooking(req, res, next) {
     }
 
     if (isSlotInPast(slot.tanggal, slot.jam_mulai)) {
-      await connection.rollback();
+      await safeRollback(connection);
       return res.status(400).json({
         success: false,
         message: 'Slot jadwal sudah lewat dan tidak dapat dipesan'
@@ -192,7 +203,7 @@ async function createBooking(req, res, next) {
     }
 
     if (slot.status_slot !== 'tersedia') {
-      await connection.rollback();
+      await safeRollback(connection);
       return res.status(409).json({
         success: false,
         message: 'Slot jadwal sudah dipesan pengguna lain'
@@ -207,7 +218,7 @@ async function createBooking(req, res, next) {
     );
 
     if (lockResult.affectedRows === 0) {
-      await connection.rollback();
+      await safeRollback(connection);
       return res.status(409).json({
         success: false,
         message: 'Slot jadwal sudah dipesan pengguna lain'
@@ -229,13 +240,7 @@ async function createBooking(req, res, next) {
       data: bookingData
     });
   } catch (err) {
-    if (connection) {
-      try {
-        await connection.rollback();
-      } catch (rollbackErr) {
-        console.error(rollbackErr);
-      }
-    }
+    await safeRollback(connection);
     return next(err);
   } finally {
     if (connection) {
@@ -420,8 +425,370 @@ async function getBookingById(req, res, next) {
   }
 }
 
+async function confirmBooking(req, res, next) {
+  const idBooking = parsePositiveInt(req.params.id);
+  if (!idBooking) {
+    return res.status(400).json({
+      success: false,
+      message: 'ID booking tidak valid'
+    });
+  }
+
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+
+    const idTutor = await fetchTutorIdByUserId(req.user.id_user, connection);
+    if (!idTutor) {
+      await safeRollback(connection);
+      return res.status(404).json({
+        success: false,
+        message: 'Profil tutor tidak ditemukan'
+      });
+    }
+
+    const [rows] = await connection.execute(
+      `SELECT id_booking, id_murid, id_tutor, id_schedule, status_booking
+       FROM bookings
+       WHERE id_booking = ?
+       LIMIT 1
+       FOR UPDATE`,
+      [idBooking]
+    );
+
+    if (rows.length === 0) {
+      await safeRollback(connection);
+      return res.status(404).json({
+        success: false,
+        message: 'Booking tidak ditemukan'
+      });
+    }
+
+    const booking = rows[0];
+    if (booking.id_tutor !== idTutor) {
+      await safeRollback(connection);
+      return res.status(403).json({
+        success: false,
+        message: 'Akses ditolak untuk booking milik tutor lain'
+      });
+    }
+
+    if (booking.status_booking !== 'menunggu') {
+      await safeRollback(connection);
+      return res.status(409).json({
+        success: false,
+        message: `Booking dengan status ${booking.status_booking} tidak dapat dikonfirmasi`
+      });
+    }
+
+    await connection.execute(
+      `UPDATE bookings
+       SET status_booking = 'dikonfirmasi'
+       WHERE id_booking = ? AND status_booking = 'menunggu'`,
+      [idBooking]
+    );
+
+    const updatedBooking = await fetchBookingDetailById(idBooking, connection);
+    await connection.commit();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Booking berhasil dikonfirmasi',
+      data: updatedBooking
+    });
+  } catch (err) {
+    await safeRollback(connection);
+    return next(err);
+  } finally {
+    if (connection) {
+      connection.release();
+    }
+  }
+}
+
+async function rejectBooking(req, res, next) {
+  const idBooking = parsePositiveInt(req.params.id);
+  if (!idBooking) {
+    return res.status(400).json({
+      success: false,
+      message: 'ID booking tidak valid'
+    });
+  }
+
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+
+    const idTutor = await fetchTutorIdByUserId(req.user.id_user, connection);
+    if (!idTutor) {
+      await safeRollback(connection);
+      return res.status(404).json({
+        success: false,
+        message: 'Profil tutor tidak ditemukan'
+      });
+    }
+
+    const [rows] = await connection.execute(
+      `SELECT id_booking, id_murid, id_tutor, id_schedule, status_booking
+       FROM bookings
+       WHERE id_booking = ?
+       LIMIT 1
+       FOR UPDATE`,
+      [idBooking]
+    );
+
+    if (rows.length === 0) {
+      await safeRollback(connection);
+      return res.status(404).json({
+        success: false,
+        message: 'Booking tidak ditemukan'
+      });
+    }
+
+    const booking = rows[0];
+    if (booking.id_tutor !== idTutor) {
+      await safeRollback(connection);
+      return res.status(403).json({
+        success: false,
+        message: 'Akses ditolak untuk booking milik tutor lain'
+      });
+    }
+
+    if (booking.status_booking !== 'menunggu') {
+      await safeRollback(connection);
+      return res.status(409).json({
+        success: false,
+        message: `Booking dengan status ${booking.status_booking} tidak dapat ditolak`
+      });
+    }
+
+    await connection.execute(
+      `UPDATE bookings
+       SET status_booking = 'ditolak'
+       WHERE id_booking = ? AND status_booking = 'menunggu'`,
+      [idBooking]
+    );
+
+    await connection.execute(
+      `UPDATE availability_schedules
+       SET status_slot = 'tersedia'
+       WHERE id_schedule = ? AND status_slot = 'dipesan'`,
+      [booking.id_schedule]
+    );
+
+    const updatedBooking = await fetchBookingDetailById(idBooking, connection);
+    await connection.commit();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Booking berhasil ditolak dan slot jadwal dibuka kembali',
+      data: updatedBooking
+    });
+  } catch (err) {
+    await safeRollback(connection);
+    return next(err);
+  } finally {
+    if (connection) {
+      connection.release();
+    }
+  }
+}
+
+async function cancelBooking(req, res, next) {
+  const idBooking = parsePositiveInt(req.params.id);
+  if (!idBooking) {
+    return res.status(400).json({
+      success: false,
+      message: 'ID booking tidak valid'
+    });
+  }
+
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+
+    const [rows] = await connection.execute(
+      `SELECT id_booking, id_murid, id_tutor, id_schedule, status_booking
+       FROM bookings
+       WHERE id_booking = ?
+       LIMIT 1
+       FOR UPDATE`,
+      [idBooking]
+    );
+
+    if (rows.length === 0) {
+      await safeRollback(connection);
+      return res.status(404).json({
+        success: false,
+        message: 'Booking tidak ditemukan'
+      });
+    }
+
+    const booking = rows[0];
+    if (booking.id_murid !== req.user.id_user) {
+      await safeRollback(connection);
+      return res.status(403).json({
+        success: false,
+        message: 'Akses ditolak untuk booking milik pengguna lain'
+      });
+    }
+
+    if (booking.status_booking === 'dikonfirmasi') {
+      await safeRollback(connection);
+      return res.status(409).json({
+        success: false,
+        message: 'Booking yang sudah dikonfirmasi tidak dapat dibatalkan'
+      });
+    }
+
+    if (booking.status_booking !== 'menunggu') {
+      await safeRollback(connection);
+      return res.status(409).json({
+        success: false,
+        message: `Booking dengan status ${booking.status_booking} tidak dapat dibatalkan`
+      });
+    }
+
+    await connection.execute(
+      `UPDATE bookings
+       SET status_booking = 'dibatalkan'
+       WHERE id_booking = ? AND status_booking = 'menunggu'`,
+      [idBooking]
+    );
+
+    await connection.execute(
+      `UPDATE availability_schedules
+       SET status_slot = 'tersedia'
+       WHERE id_schedule = ? AND status_slot = 'dipesan'`,
+      [booking.id_schedule]
+    );
+
+    const updatedBooking = await fetchBookingDetailById(idBooking, connection);
+    await connection.commit();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Booking berhasil dibatalkan dan slot jadwal dibuka kembali',
+      data: updatedBooking
+    });
+  } catch (err) {
+    await safeRollback(connection);
+    return next(err);
+  } finally {
+    if (connection) {
+      connection.release();
+    }
+  }
+}
+
+async function completeBooking(req, res, next) {
+  const idBooking = parsePositiveInt(req.params.id);
+  if (!idBooking) {
+    return res.status(400).json({
+      success: false,
+      message: 'ID booking tidak valid'
+    });
+  }
+
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+
+    const idTutor = await fetchTutorIdByUserId(req.user.id_user, connection);
+    if (!idTutor) {
+      await safeRollback(connection);
+      return res.status(404).json({
+        success: false,
+        message: 'Profil tutor tidak ditemukan'
+      });
+    }
+
+    const [rows] = await connection.execute(
+      `SELECT id_booking, id_murid, id_tutor, id_schedule, status_booking
+       FROM bookings
+       WHERE id_booking = ?
+       LIMIT 1
+       FOR UPDATE`,
+      [idBooking]
+    );
+
+    if (rows.length === 0) {
+      await safeRollback(connection);
+      return res.status(404).json({
+        success: false,
+        message: 'Booking tidak ditemukan'
+      });
+    }
+
+    const booking = rows[0];
+    if (booking.id_tutor !== idTutor) {
+      await safeRollback(connection);
+      return res.status(403).json({
+        success: false,
+        message: 'Akses ditolak untuk booking milik tutor lain'
+      });
+    }
+
+    if (booking.status_booking !== 'dikonfirmasi') {
+      await safeRollback(connection);
+      return res.status(409).json({
+        success: false,
+        message: 'Sesi hanya dapat diselesaikan jika booking berstatus dikonfirmasi'
+      });
+    }
+
+    const [paymentRows] = await connection.execute(
+      `SELECT id_payment, status_bayar
+       FROM payments
+       WHERE id_booking = ?
+       LIMIT 1
+       FOR UPDATE`,
+      [idBooking]
+    );
+
+    if (paymentRows.length === 0 || paymentRows[0].status_bayar !== 'terkonfirmasi') {
+      await safeRollback(connection);
+      return res.status(409).json({
+        success: false,
+        message: 'Sesi hanya dapat diselesaikan setelah pembayaran terkonfirmasi'
+      });
+    }
+
+    await connection.execute(
+      `UPDATE bookings
+       SET status_booking = 'selesai'
+       WHERE id_booking = ? AND status_booking = 'dikonfirmasi'`,
+      [idBooking]
+    );
+
+    const updatedBooking = await fetchBookingDetailById(idBooking, connection);
+    await connection.commit();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Sesi belajar berhasil ditandai selesai',
+      data: updatedBooking
+    });
+  } catch (err) {
+    await safeRollback(connection);
+    return next(err);
+  } finally {
+    if (connection) {
+      connection.release();
+    }
+  }
+}
+
 module.exports = {
   createBooking,
   getBookings,
-  getBookingById
+  getBookingById,
+  confirmBooking,
+  rejectBooking,
+  cancelBooking,
+  completeBooking
 };
