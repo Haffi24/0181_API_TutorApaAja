@@ -487,9 +487,144 @@ async function getPaymentByBookingId(req, res, next) {
   }
 }
 
+async function updatePaymentStatus(req, res, next, targetStatus) {
+  const idPayment = parsePositiveInt(req.params.id);
+  if (!idPayment) {
+    return res.status(400).json({
+      success: false,
+      message: 'ID pembayaran tidak valid'
+    });
+  }
+
+  const actionLabel = targetStatus === 'terkonfirmasi' ? 'dikonfirmasi' : 'ditolak';
+
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+
+    const [lookupRows] = await connection.execute(
+      'SELECT id_payment, id_booking FROM payments WHERE id_payment = ? LIMIT 1',
+      [idPayment]
+    );
+
+    if (lookupRows.length === 0) {
+      await safeRollback(connection);
+      return res.status(404).json({
+        success: false,
+        message: 'Data pembayaran tidak ditemukan'
+      });
+    }
+
+    const [bookingRows] = await connection.execute(
+      `SELECT id_booking, status_booking
+       FROM bookings
+       WHERE id_booking = ?
+       LIMIT 1
+       FOR UPDATE`,
+      [lookupRows[0].id_booking]
+    );
+
+    if (bookingRows.length === 0) {
+      await safeRollback(connection);
+      return res.status(404).json({
+        success: false,
+        message: 'Booking terkait pembayaran tidak ditemukan'
+      });
+    }
+
+    const [paymentRows] = await connection.execute(
+      `SELECT id_payment, id_booking, bukti_gambar, status_bayar
+       FROM payments
+       WHERE id_payment = ?
+       LIMIT 1
+       FOR UPDATE`,
+      [idPayment]
+    );
+
+    if (paymentRows.length === 0) {
+      await safeRollback(connection);
+      return res.status(404).json({
+        success: false,
+        message: 'Data pembayaran tidak ditemukan'
+      });
+    }
+
+    const booking = bookingRows[0];
+    const payment = paymentRows[0];
+
+    if (booking.status_booking !== 'dikonfirmasi') {
+      await safeRollback(connection);
+      return res.status(409).json({
+        success: false,
+        message: `Pembayaran hanya dapat ${actionLabel} untuk booking yang berstatus dikonfirmasi`
+      });
+    }
+
+    if (payment.status_bayar !== 'menunggu') {
+      await safeRollback(connection);
+      return res.status(409).json({
+        success: false,
+        message: `Pembayaran dengan status ${payment.status_bayar} tidak dapat ${actionLabel}`
+      });
+    }
+
+    if (targetStatus === 'terkonfirmasi' && !payment.bukti_gambar) {
+      await safeRollback(connection);
+      return res.status(400).json({
+        success: false,
+        message: 'Bukti pembayaran belum tersedia sehingga tidak dapat dikonfirmasi'
+      });
+    }
+
+    const [updateResult] = await connection.execute(
+      `UPDATE payments
+       SET status_bayar = ?
+       WHERE id_payment = ? AND status_bayar = 'menunggu'`,
+      [targetStatus, idPayment]
+    );
+
+    if (updateResult.affectedRows === 0) {
+      await safeRollback(connection);
+      return res.status(409).json({
+        success: false,
+        message: `Status pembayaran telah berubah dan tidak dapat ${actionLabel}`
+      });
+    }
+
+    const updatedPayment = await fetchPaymentDetailById(idPayment, connection);
+    await connection.commit();
+
+    return res.status(200).json({
+      success: true,
+      message: targetStatus === 'terkonfirmasi'
+        ? 'Pembayaran berhasil dikonfirmasi'
+        : 'Pembayaran ditolak, murid dapat mengunggah ulang bukti pembayaran',
+      data: updatedPayment
+    });
+  } catch (err) {
+    await safeRollback(connection);
+    return next(err);
+  } finally {
+    if (connection) {
+      connection.release();
+    }
+  }
+}
+
+function confirmPayment(req, res, next) {
+  return updatePaymentStatus(req, res, next, 'terkonfirmasi');
+}
+
+function rejectPayment(req, res, next) {
+  return updatePaymentStatus(req, res, next, 'ditolak');
+}
+
 module.exports = {
   submitPayment,
   getPayments,
   getPaymentById,
-  getPaymentByBookingId
+  getPaymentByBookingId,
+  confirmPayment,
+  rejectPayment
 };
