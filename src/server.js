@@ -10,6 +10,7 @@ const tutorRoutes = require('./routes/tutorRoutes');
 const scheduleRoutes = require('./routes/scheduleRoutes');
 const bookingRoutes = require('./routes/bookingRoutes');
 const paymentRoutes = require('./routes/paymentRoutes');
+const reviewRoutes = require('./routes/reviewRoutes');
 
 const app = express();
 
@@ -32,6 +33,7 @@ app.use('/tutors', tutorRoutes);
 app.use('/schedules', scheduleRoutes);
 app.use('/bookings', bookingRoutes);
 app.use('/payments', paymentRoutes);
+app.use('/reviews', reviewRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
