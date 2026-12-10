@@ -1,0 +1,19 @@
+const express = require('express');
+const { authenticate, authorizeRoles } = require('../middlewares/authMiddleware');
+const {
+  getAdminTutors,
+  getAdminTutorById,
+  approveTutor,
+  rejectTutor
+} = require('../controllers/adminController');
+
+const router = express.Router();
+
+router.use(authenticate, authorizeRoles('admin'));
+
+router.get('/tutors', getAdminTutors);
+router.get('/tutors/:id', getAdminTutorById);
+router.patch('/tutors/:id/approve', approveTutor);
+router.patch('/tutors/:id/reject', rejectTutor);
+
+module.exports = router;
