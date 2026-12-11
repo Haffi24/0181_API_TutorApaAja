@@ -4,7 +4,10 @@ const {
   getAdminTutors,
   getAdminTutorById,
   approveTutor,
-  rejectTutor
+  rejectTutor,
+  getAdminUsers,
+  getAdminUserById,
+  updateAdminUserStatus
 } = require('../controllers/adminController');
 
 const router = express.Router();
@@ -15,5 +18,9 @@ router.get('/tutors', getAdminTutors);
 router.get('/tutors/:id', getAdminTutorById);
 router.patch('/tutors/:id/approve', approveTutor);
 router.patch('/tutors/:id/reject', rejectTutor);
+
+router.get('/users', getAdminUsers);
+router.get('/users/:id', getAdminUserById);
+router.patch('/users/:id/status', updateAdminUserStatus);
 
 module.exports = router;

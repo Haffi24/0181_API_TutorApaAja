@@ -2,6 +2,7 @@ const pool = require('../config/db');
 
 const MAX_MYSQL_INT = 2147483647;
 const VALID_VERIFICATION_STATUSES = ['menunggu', 'terverifikasi', 'ditolak'];
+const VALID_ROLES = ['murid', 'tutor', 'admin'];
 
 function parsePositiveInt(value) {
   if (typeof value === 'boolean' || value === null || value === undefined) {
@@ -16,6 +17,23 @@ function parsePositiveInt(value) {
     return null;
   }
   return num;
+}
+
+function parseBooleanFlag(value) {
+  if (typeof value === 'boolean') {
+    return value ? 1 : 0;
+  }
+  if (typeof value === 'number') {
+    if (value === 1) return 1;
+    if (value === 0) return 0;
+    return null;
+  }
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === '1' || normalized === 'true') return 1;
+    if (normalized === '0' || normalized === 'false') return 0;
+  }
+  return null;
 }
 
 async function safeRollback(connection) {
@@ -70,6 +88,60 @@ async function fetchAdminTutorDetailById(idTutor, executor = pool) {
     ...rows[0],
     documents
   };
+}
+
+async function fetchAdminUserDetailById(idUser, executor = pool) {
+  const [rows] = await executor.execute(
+    `SELECT
+       u.id_user,
+       u.nama,
+       u.email,
+       u.role,
+       u.foto_profil,
+       u.is_active,
+       u.created_at
+     FROM users u
+     WHERE u.id_user = ?
+     LIMIT 1`,
+    [idUser]
+  );
+
+  if (rows.length === 0) {
+    return null;
+  }
+
+  const user = { ...rows[0] };
+
+  if (user.role === 'tutor') {
+    const [tutorRows] = await executor.execute(
+      `SELECT
+         tp.id_tutor,
+         tp.id_category,
+         sc.nama_kategori,
+         tp.tarif_per_sesi,
+         tp.status_verifikasi,
+         tp.alasan_penolakan
+       FROM tutor_profiles tp
+       LEFT JOIN skill_categories sc ON sc.id_category = tp.id_category
+       WHERE tp.id_user = ?
+       LIMIT 1`,
+      [idUser]
+    );
+    user.tutor_profile = tutorRows[0] || null;
+  }
+
+  const [tokenRows] = await executor.execute(
+    `SELECT COUNT(*) AS total
+     FROM refresh_tokens
+     WHERE id_user = ?
+       AND revoked = 0
+       AND expires_at > NOW()`,
+    [idUser]
+  );
+
+  user.aktif_refresh_tokens = Number(tokenRows[0].total);
+
+  return user;
 }
 
 async function getAdminTutors(req, res, next) {
@@ -416,9 +488,230 @@ async function rejectTutor(req, res, next) {
   }
 }
 
+async function getAdminUsers(req, res, next) {
+  const hasRole = req.query.role !== undefined && String(req.query.role).trim() !== '';
+  const role = hasRole ? String(req.query.role).trim().toLowerCase() : null;
+
+  if (hasRole && !VALID_ROLES.includes(role)) {
+    return res.status(400).json({
+      success: false,
+      message: 'Filter role hanya boleh murid, tutor, atau admin'
+    });
+  }
+
+  const hasIsActive = req.query.is_active !== undefined && String(req.query.is_active).trim() !== '';
+  const isActive = hasIsActive ? parseBooleanFlag(req.query.is_active) : null;
+
+  if (hasIsActive && isActive === null) {
+    return res.status(400).json({
+      success: false,
+      message: 'Filter is_active hanya boleh 0, 1, true, atau false'
+    });
+  }
+
+  const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+  const parsedPage = parsePositiveInt(req.query.page);
+  const parsedLimit = parsePositiveInt(req.query.limit);
+  const page = parsedPage || 1;
+  const limit = Math.min(parsedLimit || 20, 20);
+  const offset = (page - 1) * limit;
+
+  const conditions = [];
+  const params = [];
+
+  if (role) {
+    conditions.push('u.role = ?');
+    params.push(role);
+  }
+
+  if (isActive !== null) {
+    conditions.push('u.is_active = ?');
+    params.push(isActive);
+  }
+
+  if (search) {
+    conditions.push('(u.nama LIKE ? OR u.email LIKE ?)');
+    const likeSearch = `%${search}%`;
+    params.push(likeSearch, likeSearch);
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+  try {
+    const [countRows] = await pool.execute(
+      `SELECT COUNT(*) AS total
+       FROM users u
+       ${whereClause}`,
+      params
+    );
+
+    const totalData = Number(countRows[0].total);
+    const totalPages = Math.ceil(totalData / limit) || 1;
+
+    const [rows] = await pool.query(
+      `SELECT
+         u.id_user,
+         u.nama,
+         u.email,
+         u.role,
+         u.foto_profil,
+         u.is_active,
+         u.created_at,
+         tp.id_tutor,
+         tp.status_verifikasi
+       FROM users u
+       LEFT JOIN tutor_profiles tp ON tp.id_user = u.id_user
+       ${whereClause}
+       ORDER BY u.created_at DESC, u.id_user DESC
+       LIMIT ? OFFSET ?`,
+      [...params, limit, offset]
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: 'Daftar pengguna berhasil diambil',
+      data: rows,
+      pagination: {
+        page,
+        limit,
+        total_data: totalData,
+        total_pages: totalPages
+      }
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function getAdminUserById(req, res, next) {
+  const idUser = parsePositiveInt(req.params.id);
+  if (!idUser) {
+    return res.status(400).json({
+      success: false,
+      message: 'ID pengguna tidak valid'
+    });
+  }
+
+  try {
+    const user = await fetchAdminUserDetailById(idUser);
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'Pengguna tidak ditemukan'
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Detail pengguna berhasil diambil',
+      data: user
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function updateAdminUserStatus(req, res, next) {
+  const idUser = parsePositiveInt(req.params.id);
+  if (!idUser) {
+    return res.status(400).json({
+      success: false,
+      message: 'ID pengguna tidak valid'
+    });
+  }
+
+  const body = req.body || {};
+  const isActive = parseBooleanFlag(body.is_active);
+  if (isActive === null) {
+    return res.status(400).json({
+      success: false,
+      message: 'Field is_active wajib diisi dengan 0, 1, true, atau false'
+    });
+  }
+
+  if (idUser === req.user.id_user) {
+    return res.status(400).json({
+      success: false,
+      message: 'Admin tidak dapat mengubah status aktif akun sendiri'
+    });
+  }
+
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+
+    const [rows] = await connection.execute(
+      `SELECT id_user, role, is_active
+       FROM users
+       WHERE id_user = ?
+       LIMIT 1
+       FOR UPDATE`,
+      [idUser]
+    );
+
+    if (rows.length === 0) {
+      await safeRollback(connection);
+      return res.status(404).json({
+        success: false,
+        message: 'Pengguna tidak ditemukan'
+      });
+    }
+
+    const targetUser = rows[0];
+    if (targetUser.role === 'admin') {
+      await safeRollback(connection);
+      return res.status(403).json({
+        success: false,
+        message: 'Status aktif akun admin tidak dapat diubah'
+      });
+    }
+
+    await connection.execute(
+      'UPDATE users SET is_active = ? WHERE id_user = ?',
+      [isActive, idUser]
+    );
+
+    let revokedTokens = 0;
+    if (isActive === 0) {
+      const [revokeResult] = await connection.execute(
+        `UPDATE refresh_tokens
+         SET revoked = 1
+         WHERE id_user = ? AND revoked = 0`,
+        [idUser]
+      );
+      revokedTokens = revokeResult.affectedRows;
+    }
+
+    const updatedUser = await fetchAdminUserDetailById(idUser, connection);
+    await connection.commit();
+
+    return res.status(200).json({
+      success: true,
+      message: isActive === 1
+        ? 'Akun pengguna berhasil diaktifkan'
+        : 'Akun pengguna berhasil dinonaktifkan dan sesi login dicabut',
+      data: {
+        ...updatedUser,
+        revoked_tokens: revokedTokens
+      }
+    });
+  } catch (err) {
+    await safeRollback(connection);
+    return next(err);
+  } finally {
+    if (connection) {
+      connection.release();
+    }
+  }
+}
+
 module.exports = {
   getAdminTutors,
   getAdminTutorById,
   approveTutor,
-  rejectTutor
+  rejectTutor,
+  getAdminUsers,
+  getAdminUserById,
+  updateAdminUserStatus
 };
