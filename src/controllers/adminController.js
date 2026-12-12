@@ -144,6 +144,133 @@ async function fetchAdminUserDetailById(idUser, executor = pool) {
   return user;
 }
 
+async function getAdminDashboard(req, res, next) {
+  try {
+    const [
+      [userRows],
+      [tutorRows],
+      [categoryRows],
+      [bookingRows],
+      [paymentRows],
+      [reviewRows]
+    ] = await Promise.all([
+      pool.execute(
+        `SELECT
+           COUNT(*) AS total,
+           SUM(CASE WHEN role = 'murid' THEN 1 ELSE 0 END) AS total_murid,
+           SUM(CASE WHEN role = 'tutor' THEN 1 ELSE 0 END) AS total_tutor,
+           SUM(CASE WHEN role = 'admin' THEN 1 ELSE 0 END) AS total_admin,
+           SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) AS aktif,
+           SUM(CASE WHEN is_active = 0 THEN 1 ELSE 0 END) AS nonaktif
+         FROM users`
+      ),
+      pool.execute(
+        `SELECT
+           COUNT(*) AS total,
+           SUM(CASE WHEN status_verifikasi = 'menunggu' THEN 1 ELSE 0 END) AS menunggu,
+           SUM(CASE WHEN status_verifikasi = 'terverifikasi' THEN 1 ELSE 0 END) AS terverifikasi,
+           SUM(CASE WHEN status_verifikasi = 'ditolak' THEN 1 ELSE 0 END) AS ditolak
+         FROM tutor_profiles`
+      ),
+      pool.execute(
+        `SELECT COUNT(*) AS total
+         FROM skill_categories`
+      ),
+      pool.execute(
+        `SELECT
+           COUNT(*) AS total,
+           SUM(CASE WHEN status_booking = 'menunggu' THEN 1 ELSE 0 END) AS menunggu,
+           SUM(CASE WHEN status_booking = 'dikonfirmasi' THEN 1 ELSE 0 END) AS dikonfirmasi,
+           SUM(CASE WHEN status_booking = 'ditolak' THEN 1 ELSE 0 END) AS ditolak,
+           SUM(CASE WHEN status_booking = 'dibatalkan' THEN 1 ELSE 0 END) AS dibatalkan,
+           SUM(CASE WHEN status_booking = 'selesai' THEN 1 ELSE 0 END) AS selesai
+         FROM bookings`
+      ),
+      pool.execute(
+        `SELECT
+           COUNT(*) AS total,
+           SUM(CASE WHEN status_bayar = 'belum_dibayar' THEN 1 ELSE 0 END) AS belum_dibayar,
+           SUM(CASE WHEN status_bayar = 'menunggu' THEN 1 ELSE 0 END) AS menunggu,
+           SUM(CASE WHEN status_bayar = 'terkonfirmasi' THEN 1 ELSE 0 END) AS terkonfirmasi,
+           SUM(CASE WHEN status_bayar = 'ditolak' THEN 1 ELSE 0 END) AS ditolak,
+           COALESCE(
+             SUM(CASE WHEN status_bayar = 'terkonfirmasi' THEN nominal ELSE 0 END),
+             0
+           ) AS total_nominal_terkonfirmasi
+         FROM payments`
+      ),
+      pool.execute(
+        `SELECT
+           COUNT(*) AS total_ulasan,
+           COALESCE(AVG(rating), 0) AS rata_rata_rating
+         FROM reviews`
+      )
+    ]);
+
+    const userStats = userRows[0] || {};
+    const tutorStats = tutorRows[0] || {};
+    const categoryStats = categoryRows[0] || {};
+    const bookingStats = bookingRows[0] || {};
+    const paymentStats = paymentRows[0] || {};
+    const reviewStats = reviewRows[0] || {};
+
+    const totalUlasan = Number(reviewStats.total_ulasan || 0);
+    const rataRataRating = totalUlasan > 0
+      ? Number(Number(reviewStats.rata_rata_rating).toFixed(1))
+      : 0;
+
+    return res.status(200).json({
+      success: true,
+      message: 'Ringkasan dashboard admin berhasil diambil',
+      data: {
+        users: {
+          total: Number(userStats.total || 0),
+          murid: Number(userStats.total_murid || 0),
+          tutor: Number(userStats.total_tutor || 0),
+          admin: Number(userStats.total_admin || 0),
+          aktif: Number(userStats.aktif || 0),
+          nonaktif: Number(userStats.nonaktif || 0)
+        },
+        tutors: {
+          total: Number(tutorStats.total || 0),
+          menunggu: Number(tutorStats.menunggu || 0),
+          terverifikasi: Number(tutorStats.terverifikasi || 0),
+          ditolak: Number(tutorStats.ditolak || 0)
+        },
+        categories: {
+          total: Number(categoryStats.total || 0)
+        },
+        bookings: {
+          total: Number(bookingStats.total || 0),
+          menunggu: Number(bookingStats.menunggu || 0),
+          dikonfirmasi: Number(bookingStats.dikonfirmasi || 0),
+          ditolak: Number(bookingStats.ditolak || 0),
+          dibatalkan: Number(bookingStats.dibatalkan || 0),
+          selesai: Number(bookingStats.selesai || 0)
+        },
+        payments: {
+          total: Number(paymentStats.total || 0),
+          belum_dibayar: Number(paymentStats.belum_dibayar || 0),
+          menunggu: Number(paymentStats.menunggu || 0),
+          terkonfirmasi: Number(paymentStats.terkonfirmasi || 0),
+          ditolak: Number(paymentStats.ditolak || 0),
+          total_nominal_terkonfirmasi: Number(paymentStats.total_nominal_terkonfirmasi || 0)
+        },
+        reviews: {
+          total_ulasan: totalUlasan,
+          rata_rata_rating: rataRataRating
+        },
+        antrean_tindakan: {
+          verifikasi_tutor_menunggu: Number(tutorStats.menunggu || 0),
+          verifikasi_pembayaran_menunggu: Number(paymentStats.menunggu || 0)
+        }
+      }
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 async function getAdminTutors(req, res, next) {
   const hasStatus =
     req.query.status_verifikasi !== undefined &&
@@ -707,6 +834,7 @@ async function updateAdminUserStatus(req, res, next) {
 }
 
 module.exports = {
+  getAdminDashboard,
   getAdminTutors,
   getAdminTutorById,
   approveTutor,

@@ -1,6 +1,7 @@
 const express = require('express');
 const { authenticate, authorizeRoles } = require('../middlewares/authMiddleware');
 const {
+  getAdminDashboard,
   getAdminTutors,
   getAdminTutorById,
   approveTutor,
@@ -13,6 +14,8 @@ const {
 const router = express.Router();
 
 router.use(authenticate, authorizeRoles('admin'));
+
+router.get('/dashboard', getAdminDashboard);
 
 router.get('/tutors', getAdminTutors);
 router.get('/tutors/:id', getAdminTutorById);
