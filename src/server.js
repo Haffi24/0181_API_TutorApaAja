@@ -1,6 +1,17 @@
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
+const { validateEnv } = require('./config/env');
+
+let envConfig;
+try {
+  envConfig = validateEnv();
+} catch (err) {
+  console.error('Konfigurasi server tidak valid:', err.message);
+  process.exit(1);
+}
+
+const pool = require('./config/db');
 const { uploadRoot } = require('./middlewares/uploadMiddleware');
 const { notFoundHandler, errorHandler } = require('./middlewares/errorHandler');
 const authRoutes = require('./routes/authRoutes');
@@ -27,6 +38,37 @@ app.get('/', (req, res) => {
   });
 });
 
+app.get('/health', async (req, res) => {
+  const uptimeSeconds = Math.floor(process.uptime());
+  const timestamp = new Date().toISOString();
+
+  try {
+    await pool.query('SELECT 1 AS ok');
+    return res.status(200).json({
+      success: true,
+      message: 'Server dan koneksi database berjalan normal',
+      data: {
+        status: 'ok',
+        database: 'connected',
+        uptime_seconds: uptimeSeconds,
+        timestamp
+      }
+    });
+  } catch (err) {
+    console.error('Health check database gagal:', err.message);
+    return res.status(503).json({
+      success: false,
+      message: 'Koneksi database tidak tersedia',
+      data: {
+        status: 'error',
+        database: 'disconnected',
+        uptime_seconds: uptimeSeconds,
+        timestamp
+      }
+    });
+  }
+});
+
 app.use('/auth', authRoutes);
 app.use('/users', userRoutes);
 app.use('/categories', categoryRoutes);
@@ -40,7 +82,47 @@ app.use('/admin', adminRoutes);
 app.use(notFoundHandler);
 app.use(errorHandler);
 
-const PORT = Number(process.env.PORT) || 3000;
-app.listen(PORT, () => {
+const PORT = envConfig.port;
+const server = app.listen(PORT, () => {
   console.log(`Server TutorApaAja berjalan di port ${PORT}`);
 });
+
+let isShuttingDown = false;
+
+async function shutdown(signal) {
+  if (isShuttingDown) {
+    return;
+  }
+  isShuttingDown = true;
+  console.log(`Menerima sinyal ${signal}, menutup server dan koneksi database...`);
+
+  const forceExitTimer = setTimeout(() => {
+    console.error('Batas waktu penutupan terlampaui, menghentikan proses secara paksa.');
+    process.exit(1);
+  }, 10000);
+  forceExitTimer.unref();
+
+  server.close(async (serverErr) => {
+    if (serverErr) {
+      console.error('Gagal menutup server HTTP:', serverErr.message);
+    }
+
+    try {
+      await pool.end();
+      console.log('Koneksi pool MySQL berhasil ditutup.');
+      clearTimeout(forceExitTimer);
+      process.exit(serverErr ? 1 : 0);
+    } catch (dbErr) {
+      console.error('Gagal menutup pool MySQL:', dbErr.message);
+      clearTimeout(forceExitTimer);
+      process.exit(1);
+    }
+  });
+
+  if (typeof server.closeIdleConnections === 'function') {
+    server.closeIdleConnections();
+  }
+}
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
