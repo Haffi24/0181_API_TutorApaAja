@@ -14,6 +14,13 @@ try {
 const pool = require('./config/db');
 const { uploadRoot } = require('./middlewares/uploadMiddleware');
 const { notFoundHandler, errorHandler } = require('./middlewares/errorHandler');
+const {
+  securityHeaders,
+  noStoreHeaders,
+  createCorsOptions,
+  createRateLimiter,
+  handleSecurityError
+} = require('./middlewares/securityMiddleware');
 const authRoutes = require('./routes/authRoutes');
 const userRoutes = require('./routes/userRoutes');
 const categoryRoutes = require('./routes/categoryRoutes');
@@ -26,10 +33,21 @@ const adminRoutes = require('./routes/adminRoutes');
 
 const app = express();
 
-app.use(cors());
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.disable('x-powered-by');
+if (envConfig.trustProxy) {
+  app.set('trust proxy', 1);
+}
+
+app.use(securityHeaders);
+app.use(cors(createCorsOptions(envConfig.corsAllowedOrigins)));
+app.use(express.json({ limit: envConfig.jsonBodyLimit }));
+app.use(express.urlencoded({ extended: true, limit: envConfig.jsonBodyLimit }));
 app.use('/uploads', express.static(uploadRoot));
+
+const authRateLimiter = createRateLimiter({
+  windowMs: envConfig.authRateLimitWindowMs,
+  max: envConfig.authRateLimitMax
+});
 
 app.get('/', (req, res) => {
   res.json({
@@ -69,7 +87,7 @@ app.get('/health', async (req, res) => {
   }
 });
 
-app.use('/auth', authRoutes);
+app.use('/auth', noStoreHeaders, authRateLimiter, authRoutes);
 app.use('/users', userRoutes);
 app.use('/categories', categoryRoutes);
 app.use('/tutors', tutorRoutes);
@@ -80,6 +98,7 @@ app.use('/reviews', reviewRoutes);
 app.use('/admin', adminRoutes);
 
 app.use(notFoundHandler);
+app.use(handleSecurityError);
 app.use(errorHandler);
 
 const PORT = envConfig.port;
