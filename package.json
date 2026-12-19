@@ -5,7 +5,13 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "dev": "nodemon src/server.js"
+    "dev": "nodemon src/server.js",
+    "seed:admin": "node src/scripts/seedAdmin.js",
+    "seed:categories": "node src/scripts/seedCategories.js",
+    "seed:demo": "node src/scripts/seedDemo.js",
+    "seed:all": "node src/scripts/seedAdmin.js && node src/scripts/seedCategories.js && node src/scripts/seedDemo.js",
+    "test:smoke": "node src/scripts/smokeTest.js",
+    "check": "node src/scripts/checkSyntax.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
