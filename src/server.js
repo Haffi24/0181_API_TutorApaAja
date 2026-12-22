@@ -14,6 +14,7 @@ try {
 const pool = require('./config/db');
 const { uploadRoot } = require('./middlewares/uploadMiddleware');
 const { notFoundHandler, errorHandler } = require('./middlewares/errorHandler');
+const { requestLogger } = require('./middlewares/requestLogger');
 const {
   securityHeaders,
   noStoreHeaders,
@@ -39,6 +40,7 @@ if (envConfig.trustProxy) {
 }
 
 app.use(securityHeaders);
+app.use(requestLogger);
 app.use(cors(createCorsOptions(envConfig.corsAllowedOrigins)));
 app.use(express.json({ limit: envConfig.jsonBodyLimit }));
 app.use(express.urlencoded({ extended: true, limit: envConfig.jsonBodyLimit }));
