@@ -18,7 +18,7 @@ Dokumen ini menjadi acuan kontrak data antara backend **`0181_API_TutorApaAja`**
 | **Pagination** | Query `page` (bawaan `1`) dan `limit` (bawaan `20`, maksimum `20`) |
 | **Format Tanggal & Jam** | Tanggal `YYYY-MM-DD`, Jam `HH:MM:SS` (input jadwal menerima `HH:MM` atau `HH:MM:SS`) |
 
-> **Catatan klien Retrofit:** Pada endpoint publik `GET /tutors/:id`, kolom `available_schedules[].tanggal` dikirim langsung dari driver MySQL tanpa `DATE_FORMAT`. Gunakan **`GET /schedules/tutor/:idTutor`** bila aplikasi membutuhkan string tanggal murni berformat `YYYY-MM-DD` tanpa konversi zona waktu.
+> **Catatan klien Retrofit:** Kolom `available_schedules[].tanggal` pada `GET /tutors/:id` dan `tanggal` pada `GET /schedules/tutor/:idTutor` sama-sama memakai `DATE_FORMAT(..., '%Y-%m-%d')` (string murni `YYYY-MM-DD` tanpa konversi zona waktu) serta hanya menampilkan slot mendatang (`tanggal > CURDATE() OR (tanggal = CURDATE() AND jam_mulai > CURTIME())`).
 
 ---
 

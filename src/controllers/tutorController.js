@@ -209,7 +209,7 @@ async function getPublicTutorById(req, res, next) {
     const documents = await fetchTutorDocuments(idTutor);
 
     const [schedules] = await pool.execute(
-      `SELECT id_schedule, id_tutor, tanggal, jam_mulai, jam_selesai, status_slot
+      `SELECT id_schedule, id_tutor, DATE_FORMAT(tanggal, '%Y-%m-%d') AS tanggal, jam_mulai, jam_selesai, status_slot
        FROM availability_schedules
        WHERE id_tutor = ?
          AND status_slot = 'tersedia'
