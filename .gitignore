@@ -1,6 +1,15 @@
 node_modules/
 .env
+*.log
+
+# Abaikan berkas unggahan lokal, simpan struktur folder via .gitkeep
 uploads/*
-!uploads/.gitkeep
-.DS_Store
-Thumbs.db
+!uploads/profiles/
+uploads/profiles/*
+!uploads/profiles/.gitkeep
+!uploads/certificates/
+uploads/certificates/*
+!uploads/certificates/.gitkeep
+!uploads/payments/
+uploads/payments/*
+!uploads/payments/.gitkeep
