@@ -292,3 +292,7 @@ Skrip memvalidasi alur inti dari `/health` sampai penonaktifan akun dan logout, 
 - **Proteksi Autentikasi:** Header `Cache-Control: no-store` dan `Pragma: no-cache` pada seluruh rute `/auth`, disertai *rate limiter* per IP (default 30 request per 15 menit) dengan respons `429 RATE_LIMIT_EXCEEDED`.
 - **CORS & Batas Payload:** Pembatasan origin melalui `CORS_ALLOWED_ORIGINS` (permintaan tanpa header `Origin` seperti aplikasi Android, Postman, dan skrip tetap diizinkan), serta batas ukuran body JSON/url-encoded (`JSON_BODY_LIMIT`, default `100kb`) dengan respons `413 PAYLOAD_TOO_LARGE`.
 - **Proteksi Data & Transaksi:** `password_hash` tidak pernah dikembalikan pada respons API, kueri SQL memakai parameterisasi (`?`), transaksi atomik `FOR UPDATE` mencegah *race condition*, dan kredensial sensitif dipisahkan di `.env`.
+
+## Integrasi Aplikasi Android
+
+Panduan lengkap format respons standar, kode error, diagram transisi status, serta catatan integrasi Retrofit (Base URL emulator `http://10.0.2.2:3000/`, header JWT, dan URL aset `/uploads/...`) tersedia di [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md).

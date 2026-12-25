@@ -488,3 +488,13 @@ Seluruh endpoint di bawah `/admin` hanya mengizinkan peran `admin`.
 ```
 
 Respons menyertakan `revoked_tokens` (jumlah refresh token aktif yang dicabut ketika `is_active` diubah ke `0`).
+
+---
+
+## 7. Catatan Integrasi Klien Android (Retrofit)
+
+- **Base URL Emulator:** Gunakan `http://10.0.2.2:3000/` pada Retrofit (jangan `localhost`).
+- **Base URL HP Fisik:** Gunakan IP lokal laptop satu jaringan Wi-Fi, contoh: `http://192.168.1.10:3000/`.
+- **Cleartext HTTP:** Aktifkan `android:usesCleartextTraffic="true"` pada `AndroidManifest.xml` selama masih di lingkungan lokal HTTP.
+- **Header Autentikasi:** Sisipkan `Authorization: Bearer <access_token>` melalui OkHttp `Interceptor` untuk endpoint terproteksi. Saat menerima `401`, lakukan *refresh* lewat `POST /auth/refresh` sebelum mengarahkan pengguna ke layar login.
+- **Aset Gambar (`/uploads/...`):** Nilai `foto_profil`, `file_path`, dan `bukti_gambar` berupa *relative path*. Gabungkan dengan Base URL saat memuat gambar di Coil/Glide.
