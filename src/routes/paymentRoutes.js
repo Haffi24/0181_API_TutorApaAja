@@ -24,7 +24,7 @@ router.get('/', authorizeRoles('murid', 'tutor', 'admin'), getPayments);
 router.get('/booking/:idBooking', authorizeRoles('murid', 'tutor', 'admin'), getPaymentByBookingId);
 router.get('/:id', authorizeRoles('murid', 'tutor', 'admin'), getPaymentById);
 
-router.patch('/:id/confirm', authorizeRoles('admin'), confirmPayment);
-router.patch('/:id/reject', authorizeRoles('admin'), rejectPayment);
+router.patch('/:id/confirm', authorizeRoles('tutor', 'admin'), confirmPayment);
+router.patch('/:id/reject', authorizeRoles('tutor', 'admin'), rejectPayment);
 
 module.exports = router;
